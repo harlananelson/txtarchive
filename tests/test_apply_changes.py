@@ -293,14 +293,12 @@ def test_action_preconditions(tmp_path, repo):
     text = ("=== txtarchive: CHANGES v1\n"
             "=== txtarchive: CREATE small.txt\nx\n=== txtarchive: END\n"
             "=== txtarchive: REPLACE missing.txt\nx\n=== txtarchive: END\n"
-            "=== txtarchive: DELETE gone.txt\n"
-            "=== txtarchive: REPLACE nb.ipynb\n{}\n=== txtarchive: END\n")
+            "=== txtarchive: DELETE gone.txt\n")
     code, _, err = run(tmp_path, repo, text, write=True)
     assert code == 1
     assert "small.txt: CREATE refused: the file already exists" in err
     assert "missing.txt: REPLACE refused: the file does not exist" in err
     assert "gone.txt: DELETE refused: the file does not exist" in err
-    assert "nb.ipynb: REPLACE refused: notebooks" in err
 
 
 def test_duplicate_path_refused(tmp_path, repo):
@@ -354,3 +352,111 @@ def test_unified_diff_path(tmp_path, repo):
     assert (repo / "small.txt").read_text() == "ONE\ntwo\n"
     code, _, err = run(tmp_path, repo, diff)  # no longer applies
     assert code == 1 and "git apply --check failed" in err
+
+
+# --- review fixes: whole-line matching, packed views, subfolders, git edge cases
+
+
+def edit(path, old, new):
+    return (f"=== txtarchive: CHANGES v1\n=== txtarchive: EDIT {path}\n=== txtarchive: OLD\n"
+            f"{old}=== txtarchive: NEW\n{new}=== txtarchive: END\n")
+
+
+def test_old_with_indentation_dropped_is_refused(tmp_path, repo):
+    before = snapshot(repo)
+    code, _, err = run(tmp_path, repo, edit("src/app.py", "return 'bye'\n", "return 'x'\n"),
+                       write=True)
+    assert code == 1 and "matched 0 times" in err
+    assert "    return 'bye'" in err  # the hint shows the real, indented line
+    assert snapshot(repo) == before
+
+
+def test_old_does_not_match_inside_a_line(tmp_path, repo):
+    (repo / "v.py").write_text("max = 1\nx = 1\n")
+    code, _, err = run(tmp_path, repo, edit("v.py", "x = 1\n", "x = 2\n"), write=True)
+    assert code == 0, err  # only the whole line 2 matches, not the tail of line 1
+    assert (repo / "v.py").read_text() == "max = 1\nx = 2\n"
+
+
+def _replace(path, body):
+    return f"=== txtarchive: CHANGES v1\n=== txtarchive: REPLACE {path}\n{body}=== txtarchive: END\n"
+
+
+def test_notebook_flattened_view_refused_json_allowed(tmp_path, repo):
+    nb = '{\n "cells": [],\n "metadata": {},\n "nbformat": 4,\n "nbformat_minor": 5\n}\n'
+    (repo / "nb.ipynb").write_text(nb)
+    code, _, err = run(tmp_path, repo, _replace("nb.ipynb", "# Cell 1\nprint(1)\n"), write=True)
+    assert code == 1 and "not notebook JSON" in err
+    assert (repo / "nb.ipynb").read_text() == nb
+    code, _, err = run(tmp_path, repo, edit("nb.ipynb", ' "metadata": {},\n',
+                                            ' "metadata": {"a": 1},\n'), write=True)
+    assert code == 0, err
+    assert '"a": 1' in (repo / "nb.ipynb").read_text()
+
+
+def test_qmd_cell_view_refused(tmp_path, repo):
+    (repo / "r.qmd").write_text("---\ntitle: x\n---\n\n```{python}\n1\n```\n")
+    code, _, err = run(tmp_path, repo, _replace("r.qmd", "# Cell 1\n1\n"), write=True)
+    assert code == 1 and "'# Cell N' markers" in err
+    code, _, err = run(tmp_path, repo, _replace("r.qmd", "---\ntitle: y\n---\n"), write=True)
+    assert code == 0, err
+
+
+def test_html_markdown_view_refused(tmp_path, repo):
+    (repo / "p.html").write_text("<html><body><h1>Hi</h1></body></html>\n")
+    code, _, err = run(tmp_path, repo, _replace("p.html", "# Hi\n"), write=True)
+    assert code == 1 and "no HTML tags" in err
+
+
+def test_subfolder_target_refused(tmp_path, repo):
+    sub = repo / "src"
+    code, _, err = run(tmp_path, sub, "=== txtarchive: CHANGES v1\n=== txtarchive: "
+                       "CREATE app.py.bak\nx\n=== txtarchive: END\n", write=True)
+    assert code == 1 and "not its root" in err
+    diff = ("diff --git a/small.txt b/small.txt\n--- a/small.txt\n+++ b/small.txt\n"
+            "@@ -1,2 +1,2 @@\n-one\n+ONE\n two\n")
+    code, _, err = run(tmp_path, sub, diff, write=True)
+    assert code == 1 and "not its root" in err
+    assert (repo / "small.txt").read_text() == "one\ntwo\n"
+
+
+def test_file_used_as_folder_refused(tmp_path, repo):
+    before = snapshot(repo)
+    text = ("=== txtarchive: CHANGES v1\n"
+            "=== txtarchive: CREATE small.txt/x.md\nx\n=== txtarchive: END\n")
+    code, _, err = run(tmp_path, repo, text, write=True)
+    assert code == 1 and "small.txt is a file, not a folder" in err
+    text = ("=== txtarchive: CHANGES v1\n"
+            "=== txtarchive: CREATE new\nx\n=== txtarchive: END\n"
+            "=== txtarchive: CREATE new/inner.txt\ny\n=== txtarchive: END\n")
+    code, _, err = run(tmp_path, repo, text, write=True)
+    assert code == 1 and "parent folder of this path is a file" in err
+    assert snapshot(repo) == before
+
+
+@pytest.mark.parametrize("header, repo_name, commit", [
+    ("REPO my repo @ abc1234", "my repo", "abc1234"),
+    ("REPO proj @ none", "proj", None),
+    ("REPO proj", "proj", None),
+])
+def test_repo_header_is_lenient(header, repo_name, commit):
+    cs = parse_change_file(f"=== txtarchive: CHANGES v1\n=== txtarchive: {header}\n"
+                           "=== txtarchive: DELETE a\n")
+    assert (cs.repo, cs.commit) == (repo_name, commit)
+
+
+def test_diff_branch_commits_and_refuses_staged(tmp_path, repo):
+    diff = ("diff --git a/small.txt b/small.txt\n--- a/small.txt\n+++ b/small.txt\n"
+            "@@ -1,2 +1,2 @@\n-one\n+ONE\n two\n")
+    (repo / "old.py").write_text("print('staged')\n")
+    git(repo, "add", "old.py")
+    code, _, err = run(tmp_path, repo, diff, branch="d1")
+    assert code == 1 and "staged changes" in err
+    assert git(repo, "branch", "--show-current") == "main"
+    git(repo, "checkout", "-q", "--", ".")
+    git(repo, "reset", "-q", "--hard")
+    code, out, err = run(tmp_path, repo, diff, branch="d2", message="diff change")
+    assert code == 0, err
+    assert git(repo, "branch", "--show-current") == "d2"
+    assert git(repo, "show", "--name-only", "--format=%s", "HEAD").split() == ["diff", "change",
+                                                                               "small.txt"]

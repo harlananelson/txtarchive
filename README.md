@@ -323,6 +323,8 @@ Applies a txtarchive change file (or a unified diff) written by an agent such as
 
 - **Dry run by default:** shows a diff of what would change and writes nothing.
 - **All or nothing:** if any `OLD` block matches zero times or more than once, or any path is unsafe (absolute, `..`, `.git/`, a symlink out of the repo), nothing is written. A report names each failing block and shows the most similar part of the file, so the agent can write a corrected change file. Blocks are never applied by a fuzzy match.
+- `<repo_dir>` must be the repository root, because change-file paths are relative to it. A subfolder of a git work tree is refused.
+- New contents that look like txtarchive's packed view (notebook or Quarto `# Cell N` text, HTML shown as markdown) are refused for `.ipynb`, `.qmd`, `.Rmd` and `.html`.
 - `--write` applies the changes. `--branch NAME` creates a branch, applies, and commits only the changed files. It never pushes.
 - The change file records the repo and base commit (`REPO <name> @ <sha>`). A mismatch with HEAD is a warning; `--require-base` makes it a refusal.
 - `--report FILE` also writes the failure report to a file. Exit code 0 means the changes applied or would apply; 1 means refused.

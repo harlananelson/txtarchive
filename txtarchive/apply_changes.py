@@ -23,10 +23,11 @@ SPEC_FILE = Path(__file__).with_name("change_file_spec.md")
 MARK = "=== txtarchive:"
 _CTRL = re.compile(r"^=== txtarchive:\s*(.*?)\s*$")
 _ACTION = re.compile(r"^(EDIT|REPLACE|CREATE|DELETE)\s+(.+)$")
-_REPO = re.compile(r"^REPO\s+(\S+)(?:\s+@\s+([0-9a-fA-F]+))?$")
+_REPO = re.compile(r"^REPO\s+(.+?)(?:\s+@\s+(\S+))?$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _LINE_NUMBER = re.compile(r"^\s*\d+\|")
-NOTEBOOK_SUFFIXES = (".ipynb",)
+_CELL_MARKER = re.compile(r"^# (?:Markdown |Raw )?Cell \d+\s*$", re.M)
+_HTML_TAG = re.compile(r"<[A-Za-z!/]")
 
 
 class ChangeFileError(ValueError):
@@ -133,7 +134,9 @@ def parse_change_file(text: str) -> ChangeSet:
         if m:
             if entries:
                 raise ChangeFileError(f"line {i + 1}: REPO must come before the first entry")
-            repo, commit = m.group(1), m.group(2)
+            repo, commit = m.group(1).strip(), m.group(2)
+            if commit and commit.lower() == "none":
+                commit = None
             i += 1
             continue
         m = _ACTION.match(word)
@@ -266,18 +269,54 @@ def _closest(text: str, old: str) -> str:
 
 
 def _match(text: str, old: str) -> list[tuple[int, int]]:
-    """Exact matches of ``old`` as (start, length).
+    """Exact matches of ``old`` as (start, length), whole lines only.
+
+    A match must start at the beginning of a line (OLD always ends with a
+    newline, so it also ends at a line end). ``x = 1`` therefore does not match
+    inside ``max = 1``, and OLD with its indentation dropped does not match.
 
     The one allowance: OLD always ends in a newline, so when it reaches the last
     line of a file that has no final newline, it matches without that newline.
     """
-    hits = [(at, len(old)) for at in _occurrences(text, old)]
+    def line_start(at):
+        return at == 0 or text[at - 1] == "\n"
+
+    hits = [(at, len(old)) for at in _occurrences(text, old) if line_start(at)]
     tail = old[:-1]
     if old.endswith("\n") and not text.endswith("\n") and text.endswith(tail):
         at = len(text) - len(tail)
-        if all(h[0] != at for h in hits):
+        if line_start(at) and all(h[0] != at for h in hits):
             hits.append((at, len(tail)))
     return hits
+
+
+def _view_problem(path: str, old_text: Optional[str], new_text: str) -> Optional[str]:
+    """Refuse new contents that look like txtarchive's packed view, not the real file.
+
+    Knowledge files and archives can show some file types transformed:
+    ``.html`` as markdown, and ``.ipynb`` / ``.qmd`` / ``.Rmd`` as ``# Cell N``
+    text (with ``--extract-code-only``). Writing that view back would replace
+    the real file with a different format.
+    """
+    lower = path.lower()
+    if lower.endswith(".ipynb"):
+        import json
+        try:
+            data = json.loads(new_text)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or "cells" not in data:
+            return ("the new contents are not notebook JSON (knowledge files may show "
+                    "notebooks as flattened cells, not the JSON on disk)")
+    elif lower.endswith((".qmd", ".rmd")):
+        if _CELL_MARKER.search(new_text) and not _CELL_MARKER.search(old_text or ""):
+            return ("the new contents contain '# Cell N' markers (knowledge files may show "
+                    "Quarto/R Markdown as flattened cells, not the file on disk)")
+    elif lower.endswith((".html", ".htm")):
+        if not _HTML_TAG.search(new_text):
+            return ("the new contents contain no HTML tags (knowledge files show HTML "
+                    "converted to markdown, not the file on disk)")
+    return None
 
 
 def plan_changes(changes: ChangeSet, repo: Path) -> tuple[list[FilePlan], list[Problem]]:
@@ -297,9 +336,12 @@ def plan_changes(changes: ChangeSet, repo: Path) -> tuple[list[FilePlan], list[P
         if target is None:
             problems.append(Problem(entry.path, f"{entry.action} refused: {reason}"))
             continue
-        if entry.action != "DELETE" and entry.path.lower().endswith(NOTEBOOK_SUFFIXES):
-            problems.append(Problem(entry.path, f"{entry.action} refused: notebooks are shown "
-                                    "to the agent as flattened cells, not the JSON on disk"))
+        blocker = next((a for a in target.parents if a != repo.resolve() and
+                        a.is_relative_to(repo.resolve()) and a.exists() and not a.is_dir()), None)
+        if blocker is not None:
+            problems.append(Problem(entry.path, f"{entry.action} refused: "
+                                    f"{blocker.relative_to(repo.resolve()).as_posix()} is a file, "
+                                    "not a folder"))
             continue
         exists = target.exists()
         if exists and not target.is_file():
@@ -310,6 +352,10 @@ def plan_changes(changes: ChangeSet, repo: Path) -> tuple[list[FilePlan], list[P
             if exists:
                 problems.append(Problem(entry.path, "CREATE refused: the file already exists "
                                         "(use REPLACE or EDIT)"))
+                continue
+            view = _view_problem(entry.path, None, entry.body)
+            if view:
+                problems.append(Problem(entry.path, f"CREATE refused: {view}"))
                 continue
             plans.append(FilePlan(entry, target, None, entry.body))
             continue
@@ -327,6 +373,10 @@ def plan_changes(changes: ChangeSet, repo: Path) -> tuple[list[FilePlan], list[P
         if entry.action == "DELETE":
             plans.append(FilePlan(entry, target, text, None, newline, bom))
         elif entry.action == "REPLACE":
+            view = _view_problem(entry.path, text, entry.body)
+            if view:
+                problems.append(Problem(entry.path, f"REPLACE refused: {view}"))
+                continue
             plans.append(FilePlan(entry, target, text, entry.body, newline, bom))
         else:  # EDIT
             current, ok = text, True
@@ -354,7 +404,18 @@ def plan_changes(changes: ChangeSet, repo: Path) -> tuple[list[FilePlan], list[P
                            "so it matches once")
                 problems.append(Problem(entry.path, msg, detail))
             if ok:
+                view = _view_problem(entry.path, text, current)
+                if view:
+                    problems.append(Problem(entry.path, f"EDIT refused: {view}"))
+                    continue
                 plans.append(FilePlan(entry, target, text, current, newline, bom))
+
+    # One entry may not need another entry's file to be a folder (a.txt and a.txt/b).
+    written = {p.target for p in plans if p.new_text is not None}
+    for p in plans:
+        if p.new_text is not None and any(a in written for a in p.target.parents):
+            problems.append(Problem(p.entry.path, f"{p.entry.action} refused: a parent folder "
+                                    "of this path is a file written by another entry"))
     return plans, problems
 
 
@@ -379,7 +440,10 @@ def base_warnings(changes: ChangeSet, repo: Path) -> list[str]:
     if _git_toplevel(repo) is None:
         out.append("target is not a git repository; the base commit was not checked")
         return out
-    if changes.commit:
+    if changes.commit and not re.fullmatch(r"[0-9a-fA-F]{4,40}", changes.commit):
+        out.append(f"REPO commit '{changes.commit}' is not a commit id; the base commit was "
+                   "not checked")
+    elif changes.commit:
         head = _git(repo, "rev-parse", "HEAD").stdout.strip()
         if not head.lower().startswith(changes.commit.lower()):
             out.append(f"change file was written against commit {changes.commit}, but HEAD is "
@@ -482,6 +546,10 @@ def _apply_diff(text: str, repo: Path, write: bool, branch: Optional[str], messa
         err.write("REFUSED: a unified diff needs a git repository as the target\n")
         return 1
     check = _git(repo, "apply", "--check", "--verbose", "-", input_text=text)
+    if check.returncode == 0 and "Skipped patch" in check.stderr:
+        err.write("txtarchive apply-changes: REFUSED (git apply would skip some files). "
+                  "Nothing was written.\n" + check.stderr)
+        return 1
     if check.returncode != 0:
         err.write("txtarchive apply-changes: REFUSED (git apply --check failed). Nothing was "
                   "written.\n" + check.stderr)
@@ -491,13 +559,18 @@ def _apply_diff(text: str, repo: Path, write: bool, branch: Optional[str], messa
         out.write("Dry run: the diff applies cleanly. Nothing was written.\n" + stat)
         return 0
     if branch:
+        if _git(repo, "diff", "--cached", "--quiet").returncode != 0:
+            err.write("REFUSED: the index has staged changes, which the --branch commit would "
+                      "include. Commit or unstage them first.\n")
+            return 1
         problem = _start_branch(repo, branch, [])
         if problem:
             err.write(f"REFUSED: {problem}\n")
             return 1
     r = _git(repo, "apply", "--index" if branch else "-v", "-", input_text=text)
     if r.returncode != 0:
-        err.write("git apply failed after a clean check:\n" + r.stderr)
+        where = f" (branch '{branch}' was created and is checked out)" if branch else ""
+        err.write(f"git apply failed after a clean check{where}:\n" + r.stderr)
         return 1
     if branch:
         c = _git(repo, "commit", "-m", message)
@@ -529,6 +602,13 @@ def apply_changes(change_file: Path, repo: Path, *, write: bool = False,
         text = change_file.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         err.write(f"REFUSED: cannot read change file: {exc}\n")
+        return 1
+
+    top = _git_toplevel(repo)
+    if top is not None and top.resolve() != repo.resolve():
+        err.write(f"REFUSED: {repo} is inside the git repository {top}, but is not its root. "
+                  "Paths in change files and diffs are relative to the repository root, so "
+                  "give the root folder.\n")
         return 1
 
     if is_unified_diff(text):

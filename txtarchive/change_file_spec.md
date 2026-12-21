@@ -1,8 +1,10 @@
 # txtarchive change file format (version 1)
 
 A change file tells `txtarchive apply-changes` how to change files in a
-repository. Write the change file as a single code block in your reply. The
-user saves it and runs:
+repository. Write the change file as a single code block in your reply. If the
+content contains a line of three backticks, open and close the block with four
+(` ```` `) so the block does not end early. The user saves it and runs, from
+anywhere, with the repository's root folder as `<repo dir>`:
 
 ```
 txtarchive apply-changes changes.txt <repo dir>            # dry run: shows the changes, writes nothing
@@ -67,9 +69,11 @@ Each path may appear in only one entry.
 ## EDIT rules
 
 - An EDIT entry has one or more OLD/NEW pairs, then END.
-- The OLD text must be **copied exactly** from the current file: every line,
-  every space, every blank line. It must occur **exactly once** in the file.
-  If it could match in two places, include more surrounding lines.
+- The OLD text must be **copied exactly** from the current file: whole lines,
+  with every space, every indent and every blank line. It is matched as whole
+  lines only, so a line with its indentation dropped does not match. It must
+  occur **exactly once** in the file. If it could match in two places, include
+  more surrounding lines.
 - Pairs are applied in order. Each OLD is matched against the file as the
   earlier pairs left it.
 - An empty NEW deletes the OLD text. OLD may not be empty.
@@ -82,9 +86,13 @@ Each path may appear in only one entry.
   use **REPLACE** with the whole file. It cannot fail to match.
 - For a small change in a long file, use **EDIT** with a few lines of
   unchanged context in each OLD.
-- Do not edit `.ipynb` notebooks. Knowledge files show notebooks as flattened
-  cells, not the JSON that is on disk, so the command refuses `.ipynb` paths
-  for EDIT, REPLACE and CREATE.
+- Some files are shown to you in a different form than the one on disk.
+  HTML is shown as markdown. Notebooks (`.ipynb`), Quarto (`.qmd`) and R
+  Markdown (`.Rmd`) may be shown as flattened `# Cell N` text. Do not REPLACE
+  or CREATE such a file from that view. The command refuses new contents that
+  are not notebook JSON for `.ipynb`, that add `# Cell N` markers to `.qmd` or
+  `.Rmd`, or that have no HTML tags for `.html`. An EDIT can only succeed when
+  its OLD text matches the real file.
 
 ## Content that contains a control line
 
