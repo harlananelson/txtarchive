@@ -460,3 +460,50 @@ def test_diff_branch_commits_and_refuses_staged(tmp_path, repo):
     assert git(repo, "branch", "--show-current") == "d2"
     assert git(repo, "show", "--name-only", "--format=%s", "HEAD").split() == ["diff", "change",
                                                                                "small.txt"]
+
+
+# --- the archive's own instruction block is enough to write a change file
+
+
+def test_patch_format_lines_use_valid_control_lines():
+    from txtarchive.source_paths import PATCH_FORMAT_LINES
+    from txtarchive.apply_changes import _ACTION, _CTRL, _REPO
+    controls = [l.strip() for l in PATCH_FORMAT_LINES if l.strip().startswith("=== txtarchive:")]
+    assert len(controls) >= 9
+    for line in controls:
+        word = _CTRL.match(re.split(r"\s{2,}\(", line)[0]).group(1)
+        assert (word in ("CHANGES v1", "OLD", "NEW", "END") or _ACTION.match(word)
+                or _REPO.match(word)), line
+
+
+def test_change_file_from_archive_header_applies(tmp_path, repo):
+    from txtarchive.packunpack import archive_files
+    from txtarchive.source_paths import PATCH_INSTRUCTION
+    out = tmp_path / "pack.txt"
+    archive_files(repo, out, file_types=[".py"], llm_friendly=True)
+    text = out.read_text()
+    assert PATCH_INSTRUCTION in text and "unified diff" not in text
+    assert re.search(r"(?m)^#\s+=== txtarchive: EDIT <path>", text)
+    name = re.search(r"^# repo: (.+)$", text, re.M).group(1)
+    sha = re.search(r"^# commit: (.+)$", text, re.M).group(1)
+    path = re.search(r"^# path: (src/app\.py)$", text, re.M).group(1)
+    change = (f"=== txtarchive: CHANGES v1\n=== txtarchive: REPO {name} @ {sha}\n"
+              f"=== txtarchive: EDIT {path}\n=== txtarchive: OLD\n    return 'bye'\n"
+              "=== txtarchive: NEW\n    return 'later'\n=== txtarchive: END\n")
+    code, _, err = run(tmp_path, repo, change, write=True)
+    assert code == 0, err
+    assert "WARNING" not in err
+    assert "return 'later'" in (repo / "src" / "app.py").read_text()
+
+
+def test_spec_file_survives_knowledge_repack(tmp_path, repo):
+    """README Workflow 3 puts change-file-spec.md in the knowledge folder; a re-pack keeps it."""
+    from txtarchive.packunpack import archive_files
+    out = tmp_path / "pack.txt"
+    archive_files(repo, out, file_types=[".py"], llm_friendly=True, knowledge=True)
+    kdir = tmp_path / "pack_knowledge"
+    assert kdir.is_dir()
+    spec = kdir / "change-file-spec.md"
+    spec.write_text(SPEC_FILE.read_text())
+    archive_files(repo, out, file_types=[".py"], llm_friendly=True, knowledge=True)
+    assert spec.read_text() == SPEC_FILE.read_text()

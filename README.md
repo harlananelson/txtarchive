@@ -95,7 +95,21 @@ value: 1
 # branch: main
 
 # PATCH INSTRUCTIONS
-# When proposing changes, output a unified diff using the exact `path:` values as a/ and b/ paths, with enough unchanged context lines; do not invent paths.
+# When proposing changes, answer with one txtarchive change file in a single code block (applied with `txtarchive apply-changes`; full format: `txtarchive change-spec`). Use the exact `path:` values; do not invent paths.
+# Change file format (every control line starts with '=== txtarchive:'):
+#   === txtarchive: CHANGES v1
+#   === txtarchive: REPO <repo> @ <commit>     (from the # repo: and # commit: lines)
+#   === txtarchive: EDIT <path>                (then one or more OLD/NEW pairs, then END)
+#   === txtarchive: OLD
+#   <whole lines copied exactly from the file; must match exactly once>
+#   === txtarchive: NEW
+#   <the lines that replace them>
+#   === txtarchive: END
+#   === txtarchive: REPLACE <path>             (whole new file, then END; best for short files)
+#   === txtarchive: CREATE <path>              (new file, then END)
+#   === txtarchive: DELETE <path>              (one line, no END)
+# If nothing applies exactly, nothing is written and the user sends back a report;
+# then write a new, complete change file.
 
 # SOURCE MANIFEST
 # path is the repository-relative checkout path (POSIX) for git apply.
@@ -117,7 +131,7 @@ title: example
 value: 1
 ```
 
-`path:` is the checkout path for a unified diff (`--- a/<path>` / `+++ b/<path>`). Inside a git work tree it is relative to `git rev-parse --show-toplevel` and keeps the original suffix (`.qmd`, `.R`, `.py`). Outside a work tree it is relative to the archive root. `Filename:` / `# FILE N:` stays the archive-relative name that `unpack` restores. The archive records the repo directory name, short commit, and branch. It does not record an absolute path.
+`path:` is the checkout path to use in a change file (`=== txtarchive: EDIT <path>`) or a unified diff (`--- a/<path>` / `+++ b/<path>`). Inside a git work tree it is relative to `git rev-parse --show-toplevel` and keeps the original suffix (`.qmd`, `.R`, `.py`). Outside a work tree it is relative to the archive root. `Filename:` / `# FILE N:` stays the archive-relative name that `unpack` restores. The archive records the repo directory name, short commit, and branch. It does not record an absolute path.
 
 Flattened knowledge files (see `--knowledge`) start with:
 
@@ -364,7 +378,7 @@ python -m txtarchive archive src/ review.txt \
 # If LLM generates modified code, use extract-notebooks if applicable
 ```
 
-### Workflow 3: Ask an LLM for a git patch
+### Workflow 3: Ask an LLM for a change, then apply it
 
 Pack from the git root (or any subdirectory; `path:` is still relative to the repository root). This regenerates a Copilot-ready archive, split parts, and flattened knowledge files:
 
@@ -379,18 +393,28 @@ python -m txtarchive archive PATH/TO/REPO archive/repo_llm.txt \
 
 Upload `archive/repo_llm.txt`, the files in `archive/split_repo_llm/`, or `archive/repo_llm_knowledge/`. Each split part repeats the source manifest. Each knowledge file starts with `# source: <path> (repo <name> @ <sha>)`.
 
-Ask Copilot (or another model) something like:
-
-> Propose the change as a unified diff. Use the exact `path:` values from the archive as the `a/` and `b/` paths. Include enough unchanged context lines for the hunks to match. Do not invent paths.
-
-Save the reply as `patch.diff` and check it against the same commit the archive recorded (`# commit:` / `# branch:`), then apply:
+The patch-instruction block at the top of an LLM-friendly archive asks the model to answer with a **change file** and summarizes the format. Knowledge files carry no instruction block, so add the full spec to the knowledge folder as a file of its own. A re-pack keeps it, because it removes only stale `<n>-<stem>.txt` files:
 
 ```bash
-git apply --check patch.diff
-git apply --3way patch.diff
+python -m txtarchive change-spec > archive/repo_llm_knowledge/change-file-spec.md
 ```
 
-`--line-numbers` adds `   1|` prefixes in LLM-friendly file bodies to make hunks easier to place. Those prefixes are not part of the file; the instruction block says not to copy them into the diff, and `unpack` strips them. `--no-patch-instructions` drops the short instruction block at the top of LLM-friendly archives. Leave off `--extract-code-only` when the hunks need to match the files in git (that flag rewrites notebooks and Quarto into cell markers). Dotfiles such as `.env` are left out of the archive. Paths in the archive are relative; an absolute home directory is never written.
+Then ask Copilot (or another model) for the change. For example:
+
+> Answer with one txtarchive change file in a single code block. Use the exact paths from the `# source:` / `path:` lines, and copy OLD text exactly from the files.
+
+Save the reply as `changes.txt` and apply it to the repository root:
+
+```bash
+python -m txtarchive apply-changes changes.txt PATH/TO/REPO              # dry run: shows the diff, writes nothing
+python -m txtarchive apply-changes changes.txt PATH/TO/REPO --branch llm-fix   # new branch + one commit, for a PR
+```
+
+If any block does not match exactly, nothing is written and the command prints a report. Paste the report back to the model and ask for a new, complete change file.
+
+A unified diff from the model still works. `apply-changes` passes it to `git apply --check`, then `git apply`. Diffs from chat models often have wrong line counts or drifted context, so change files are the default.
+
+`--line-numbers` adds `   1|` prefixes in LLM-friendly file bodies to make hunks easier to place. Those prefixes are not part of the file; the instruction block says not to copy them into OLD text, and `unpack` strips them. `--no-patch-instructions` drops the short instruction block at the top of LLM-friendly archives. Leave off `--extract-code-only` when OLD text needs to match the files in git (that flag rewrites notebooks and Quarto into cell markers). Dotfiles such as `.env` are left out of the archive. Paths in the archive are relative; an absolute home directory is never written.
 
 ### Workflow 4: Ask Sage Integration
 
@@ -538,6 +562,7 @@ MIT License
 - `--knowledge` writes flattened `<n>-<stem>.txt` files whose first line is `# source: <path> (repo <name> @ <sha>)`
 - Split parts each carry the full manifest. Old archives without these fields still unpack
 - `apply-changes` applies an LLM-written change file (spec: `change-spec`), dry run by default and all-or-nothing
+- The patch-instruction block in LLM-friendly archives now asks for a change file and summarizes its format (it asked for a unified diff before)
 - The CLI log goes to `$XDG_CACHE_HOME/txtarchive/` (or `TXTARCHIVE_LOG`), never the current directory
 
 ### v0.2.0

@@ -1,7 +1,8 @@
 """Checkout paths in every txtarchive pack mode.
 
-An LLM should be able to write a unified diff whose ``a/`` and ``b/`` paths
-come from the archive, and ``git apply --check`` should accept that diff.
+An LLM should be able to write a change file (or a unified diff) whose paths
+come from the archive; ``txtarchive apply-changes`` (or ``git apply --check``)
+should accept it.
 """
 
 import re
@@ -132,7 +133,7 @@ class TestPathHeaders:
         assert re.search(r"(?m)^\s*1\|print\('hello'\)$", text)
         assert re.search(r"(?m)^\s*2\|keep = True$", text)
         assert "# line-numbers: on" in text
-        assert "Do not copy them into the diff." in text
+        assert "Do not copy them into OLD text." in text
         restored = tmp_path / "restored"
         unpack_files_auto(restored, archive, force=True)
         assert (restored / "main.py").read_text().strip() == "print('hello')\nkeep = True"

@@ -354,8 +354,8 @@ def add_common_archive_args(parser):
         '--no-patch-instructions',
         action='store_true',
         help='Omit the patch-instruction block from LLM-friendly archives. '
-             'By default that block tells the model to emit a unified diff using '
-             'the exact path: values.'
+             'By default that block tells the model to answer with a txtarchive '
+             'change file (see apply-changes / change-spec) using the exact path: values.'
     )
     parser.add_argument(
         '--line-numbers',
