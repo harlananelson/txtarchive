@@ -481,6 +481,15 @@ unpack_files_auto(
 export ACCESS_TOKEN="your_ask_sage_api_token"
 ```
 
+**CLI log file.** Log messages go to stderr and to a log file. The log file is never
+written to the current directory. By default it is `$XDG_CACHE_HOME/txtarchive/txtarchive.log`
+(or `~/.cache/txtarchive/txtarchive.log`).
+
+```bash
+export TXTARCHIVE_LOG=/path/to/txtarchive.log   # write the log here instead
+export TXTARCHIVE_LOG=none                      # no log file, stderr only
+```
+
 ## Feature Roadmap
 
 ### Current Capabilities

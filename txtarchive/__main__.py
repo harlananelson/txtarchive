@@ -424,6 +424,26 @@ def _describe_parser(parser, name=None):
     return result
 
 
+def _log_file_path():
+    """Return the path of the CLI log file, or None for stderr-only logging.
+
+    The log never goes to the current directory (issue #5: a stray
+    ``txtarchive.log`` broke R CMD check in chaperone's CI). Resolution:
+
+    - ``TXTARCHIVE_LOG=<path>``: write the log there.
+    - ``TXTARCHIVE_LOG=`` (empty), ``none``, ``off``, ``0`` or ``-``: no log file.
+    - otherwise ``$XDG_CACHE_HOME/txtarchive/txtarchive.log``, falling back to
+      ``~/.cache/txtarchive/txtarchive.log``.
+    """
+    env = os.environ.get('TXTARCHIVE_LOG')
+    if env is not None:
+        if env.strip().lower() in ('', 'none', 'off', '0', '-'):
+            return None
+        return os.path.expanduser(env)
+    cache = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
+    return os.path.join(cache, 'txtarchive', 'txtarchive.log')
+
+
 def main():
     # Configure logging for the application (the library only creates a NullHandler)
     app_logger = logging.getLogger('txtarchive')
@@ -436,10 +456,17 @@ def main():
         console_handler.setLevel(logging.INFO)
         console_handler.setFormatter(formatter)
         app_logger.addHandler(console_handler)
-        file_handler = logging.FileHandler('txtarchive.log')
-        file_handler.setLevel(logging.INFO)
-        file_handler.setFormatter(formatter)
-        app_logger.addHandler(file_handler)
+        log_path = _log_file_path()
+        if log_path:
+            try:
+                os.makedirs(os.path.dirname(log_path) or '.', exist_ok=True)
+                file_handler = logging.FileHandler(log_path)
+            except OSError as exc:
+                app_logger.warning(f"Could not open log file {log_path}: {exc}; logging to stderr only")
+            else:
+                file_handler.setLevel(logging.INFO)
+                file_handler.setFormatter(formatter)
+                app_logger.addHandler(file_handler)
 
     epilog = """
 Examples:
