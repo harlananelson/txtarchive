@@ -354,8 +354,8 @@ def add_common_archive_args(parser):
         '--no-patch-instructions',
         action='store_true',
         help='Omit the patch-instruction block from LLM-friendly archives. '
-             'By default that block tells the model to emit a unified diff using '
-             'the exact path: values.'
+             'By default that block tells the model to answer with a txtarchive '
+             'change file (see apply-changes / change-spec) using the exact path: values.'
     )
     parser.add_argument(
         '--line-numbers',
@@ -807,6 +807,36 @@ python -m txtarchive ingest --file "archive/txtarchive.txt"
         help='Fail if expected sections are missing (default: best-effort)'
     )
 
+    # Apply Changes Command (issue #6)
+    apply_changes_parser = subparsers.add_parser(
+        'apply-changes',
+        help='Apply a change file written by an LLM to a repository (dry run by default)',
+        description=(
+            'Apply a txtarchive change file (or a unified diff) to a repository. '
+            'Dry run by default; nothing is written unless every entry applies exactly. '
+            'Print the format with: txtarchive change-spec'
+        ),
+    )
+    apply_changes_parser.add_argument('change_file', help='The change file to apply')
+    apply_changes_parser.add_argument('repo_dir', help='Root folder of the repository to change')
+    apply_changes_parser.add_argument('--write', action='store_true',
+                                      help='Apply the changes (default: dry run, write nothing)')
+    apply_changes_parser.add_argument('--branch', default=None,
+                                      help='Create this git branch, apply, and commit the changed files (implies --write; never pushes)')
+    apply_changes_parser.add_argument('--message', '-m', default=None,
+                                      help='Commit message for --branch')
+    apply_changes_parser.add_argument('--report', default=None,
+                                      help='Also write the failure report to this file')
+    apply_changes_parser.add_argument('--require-base', action='store_true',
+                                      help='Refuse when the base commit in the change file is not HEAD')
+
+    # Change Spec Command
+    subparsers.add_parser(
+        'change-spec',
+        help='Print the change-file format spec (for an LLM agent knowledge file)',
+        description='Print the change-file format read by apply-changes.',
+    )
+
     # Describe Command (machine-readable CLI schema)
     describe_parser = subparsers.add_parser(
         'describe',
@@ -1065,6 +1095,19 @@ python -m txtarchive ingest --file "archive/txtarchive.txt"
             if args.strict:
                 raise
 
+    def handle_apply_changes(args):
+        import sys
+        from .apply_changes import apply_changes
+        sys.exit(apply_changes(
+            args.change_file, args.repo_dir,
+            write=args.write, branch=args.branch, message=args.message,
+            report=args.report, require_base=args.require_base,
+        ))
+
+    def handle_change_spec(args):
+        from .apply_changes import SPEC_FILE
+        print(SPEC_FILE.read_text(encoding="utf-8"), end="")
+
     # --- Command dispatch ---
     command_handlers = {
         'ingest': handle_ingest,
@@ -1079,6 +1122,8 @@ python -m txtarchive ingest --file "archive/txtarchive.txt"
         'describe': handle_describe,
         'generate': handle_generate,
         'extract-report': handle_extract_report,
+        'apply-changes': handle_apply_changes,
+        'change-spec': handle_change_spec,
     }
 
     handler = command_handlers.get(args.command)

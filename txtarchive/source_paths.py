@@ -1,7 +1,8 @@
 """Repository-relative paths for txtarchive outputs.
 
-Every packed file records the checkout path an LLM must use in a unified diff
-(``--- a/<path>`` / ``+++ b/<path>``). Paths are POSIX and relative to the git
+Every packed file records the checkout path an LLM must use in a change file
+for ``txtarchive apply-changes`` (``=== txtarchive: EDIT <path>``) or in a
+unified diff (``--- a/<path>`` / ``+++ b/<path>``). Paths are POSIX and relative to the git
 root when the archive directory sits inside a work tree, otherwise relative to
 the archive root. Absolute paths — including home directories — are never written
 into an archive.
@@ -18,8 +19,28 @@ from typing import Iterable, Optional
 
 
 PATCH_INSTRUCTION = (
-    "When proposing changes, output a unified diff using the exact `path:` values "
-    "as a/ and b/ paths, with enough unchanged context lines; do not invent paths."
+    "When proposing changes, answer with one txtarchive change file in a single code "
+    "block (applied with `txtarchive apply-changes`; full format: `txtarchive change-spec`). "
+    "Use the exact `path:` values; do not invent paths."
+)
+
+# A compact summary of change_file_spec.md, enough to write a valid change file
+# from an archive alone. Rendered as comment lines under PATCH_INSTRUCTION.
+PATCH_FORMAT_LINES = (
+    "Change file format (every control line starts with '=== txtarchive:'):",
+    "  === txtarchive: CHANGES v1",
+    "  === txtarchive: REPO <repo> @ <commit>     (from the # repo: and # commit: lines)",
+    "  === txtarchive: EDIT <path>                (then one or more OLD/NEW pairs, then END)",
+    "  === txtarchive: OLD",
+    "  <whole lines copied exactly from the file; must match exactly once>",
+    "  === txtarchive: NEW",
+    "  <the lines that replace them>",
+    "  === txtarchive: END",
+    "  === txtarchive: REPLACE <path>             (whole new file, then END; best for short files)",
+    "  === txtarchive: CREATE <path>              (new file, then END)",
+    "  === txtarchive: DELETE <path>              (one line, no END)",
+    "If nothing applies exactly, nothing is written and the user sends back a report;",
+    "then write a new, complete change file.",
 )
 
 _LLM_SPLIT = "################################################################################\n# FILE "
@@ -259,10 +280,12 @@ def render_archive(
     if include_patch_instructions and llm_friendly:
         chunks.append("# PATCH INSTRUCTIONS\n")
         chunks.append(f"# {PATCH_INSTRUCTION}\n")
+        for line in PATCH_FORMAT_LINES:
+            chunks.append(f"# {line}\n")
         if line_numbers:
             chunks.append(
                 "# Line-number prefixes (digits followed by |) are not part of the file. "
-                "Do not copy them into the diff.\n"
+                "Do not copy them into OLD text.\n"
             )
         chunks.append("\n")
     chunks.append(format_manifest(entries))
