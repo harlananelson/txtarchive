@@ -312,6 +312,22 @@ python -m txtarchive archive-and-ingest myproject/ analysis.txt \
     --ingestion-method auto
 ```
 
+### `apply-changes` - Apply an LLM's Change File to a Repository
+
+**Syntax:**
+```bash
+python -m txtarchive apply-changes <change_file> <repo_dir> [--write | --branch NAME] [options]
+```
+
+Applies a txtarchive change file (or a unified diff) written by an agent such as Copilot. The format, which supports whole-file `REPLACE`, `EDIT` with exact `OLD`/`NEW` blocks, `CREATE` and `DELETE`, is in `txtarchive/change_file_spec.md`. Print it with `python -m txtarchive change-spec` and give it to the agent as a knowledge file.
+
+- **Dry run by default:** shows a diff of what would change and writes nothing.
+- **All or nothing:** if any `OLD` block matches zero times or more than once, or any path is unsafe (absolute, `..`, `.git/`, a symlink out of the repo), nothing is written. A report names each failing block and shows the most similar part of the file, so the agent can write a corrected change file. Blocks are never applied by a fuzzy match.
+- `--write` applies the changes. `--branch NAME` creates a branch, applies, and commits only the changed files. It never pushes.
+- The change file records the repo and base commit (`REPO <name> @ <sha>`). A mismatch with HEAD is a warning; `--require-base` makes it a refusal.
+- `--report FILE` also writes the failure report to a file. Exit code 0 means the changes applied or would apply; 1 means refused.
+- A unified diff goes through `git apply --check`, then `git apply`.
+
 ## Common Workflows
 
 ### Workflow 1: Project Transfer (Local → Remote)
@@ -519,6 +535,8 @@ MIT License
 - LLM-friendly archives include a patch-instruction block (`--no-patch-instructions` to omit) and optional `--line-numbers`
 - `--knowledge` writes flattened `<n>-<stem>.txt` files whose first line is `# source: <path> (repo <name> @ <sha>)`
 - Split parts each carry the full manifest. Old archives without these fields still unpack
+- `apply-changes` applies an LLM-written change file (spec: `change-spec`), dry run by default and all-or-nothing
+- The CLI log goes to `$XDG_CACHE_HOME/txtarchive/` (or `TXTARCHIVE_LOG`), never the current directory
 
 ### v0.2.0
 - Auto-detection of archive format in `unpack` command
